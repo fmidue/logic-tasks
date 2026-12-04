@@ -550,8 +550,8 @@ instance Show PrologLiteral where
     | n == "" || nub n == " " = error "Literal does not have a name."
     | otherwise = begin ++ n ++ "(" ++ separated ++ ")" ++ end
 
-    where separated = intercalate "," c
-          (begin,end) = if p then ("","") else ("not(",")")
+    where separated = intercalate ", " c
+          (begin,end) = if p then ("","") else ("¬","")
 
 
 ---------------------------------------------------------------------------------

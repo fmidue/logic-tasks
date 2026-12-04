@@ -64,7 +64,7 @@ genPrologInst PrologConfig{..} = (do
 showPrologClauseAsSet :: PrologClause -> String
 showPrologClauseAsSet pc
   | null lits = "{ }"
-  | otherwise = "{" ++ intercalate "," (map show lits) ++ "}"
+  | otherwise = "{ " ++ intercalate ", " (map show lits) ++ " }"
   where lits = terms pc
 
 description :: OutputCapable m => PrologInst -> LangM m
