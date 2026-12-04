@@ -126,8 +126,8 @@ instance Pretty PrologLiteral where
              , end
              ]
       where
-        separated = myText $ intercalate "," f
-        (begin,end) = if b then (empty,empty) else (text "not(", char ')')
+        separated = myText $ intercalate ", " f
+        (begin, end) = if b then (empty, empty) else (char '¬', empty)
 
 
 
