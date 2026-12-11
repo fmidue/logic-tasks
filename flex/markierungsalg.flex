@@ -169,6 +169,7 @@ import Data.Foldable (traverse_)
 import Data.List (intersperse, intercalate, sort, (\\\\))
 import Data.Map (Map)
 import Data.Maybe (catMaybes, fromJust, isJust, isNothing)
+import Data.Text (unpack)
 import Data.Tuple.Extra (second)
 
 import Control.Monad (unless, when)
@@ -224,8 +225,8 @@ checkSyntax TaskData{..} Submission{..} = do
 
     paragraph $ indent $ do
         translate $ do
-          german $ germanOutput ++ germanWith
-          english $ englishOutput ++ englishWith
+          german $ translateOutput "de" ++ germanWith
+          english $ translateOutput "en" ++ englishWith
         modelDisplay
         pure ()
     #{if printFeedbackImmediately then feedbackCode else ""}
@@ -233,8 +234,7 @@ checkSyntax TaskData{..} Submission{..} = do
     pure ()
   where
     stepsSubmitted = zip [1..] (map unCharAnswer (catMaybes steps))
-    germanOutput = show (renderMessage undefined ["de"] output)
-    englishOutput = show (renderMessage undefined ["en"] output)
+    translateOutput lang = '\\"' : unpack (renderMessage undefined [lang] output) ++ "\\""
     (germanWith, englishWith, modelDisplay) = case model of
       Nothing -> ("","",pure ())
       Just m  -> ( ", mit"
