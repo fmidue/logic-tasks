@@ -4,6 +4,8 @@ validation: Validate
 =============================================
 
 {-# LANGUAGE DeriveDataTypeable #-}
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 module Global where
 
@@ -12,15 +14,30 @@ import Data.List.Extra (replace)
 
 import LogicTasks.Formula (TruthValue)
 import Trees.Types (SynTree, BinOp)
-import FlexTask.Form (SingleChoiceSelection)
+import FlexTask.Form (Formify)
+import GHC.Generics (Generic)
+import Yesod (RenderMessage (renderMessage))
+import FlexTask.Parser (Parse (formParser), parseInstanceSingleChoice)
 
 
 newtype CharAnswer = CharAnswer {unCharAnswer :: [Char]}
     deriving (Eq, Show)
 
+data AlgorithmOutput = Satisfiable | Unsatisfiable
+  deriving (Bounded, Enum, Eq, Formify, Generic)
+
+instance RenderMessage a AlgorithmOutput where
+    renderMessage _ ("de":_) Satisfiable   = "erfüllbar"
+    renderMessage _ ("de":_) Unsatisfiable = "unerfüllbar"
+    renderMessage _ _        Satisfiable   = "satisfiable"
+    renderMessage _ _        Unsatisfiable = "unsatisfiable"
+
+instance Parse AlgorithmOutput where
+    formParser = parseInstanceSingleChoice
+
 data Submission = Submission
     { steps :: [Maybe CharAnswer]
-    , output :: SingleChoiceSelection
+    , output :: AlgorithmOutput
     , model :: Maybe [(Char,TruthValue)]
     }
 
@@ -108,19 +125,15 @@ import Global
 import TaskSettings
 
 
-data Label = Step Int | Output | Model | Satisfiable | Unsatisfiable
+data Label = Step Int | Output | Model
 
 instance RenderMessage a Label where
     renderMessage _ ("de":_) (Step n)      = pack ("Schritt " ++ show n ++ ":")
     renderMessage _ ("de":_) Output        = "Ausgabe:"
     renderMessage _ ("de":_) Model         = "Modell:"
-    renderMessage _ ("de":_) Satisfiable   = "erfüllbar"
-    renderMessage _ ("de":_) Unsatisfiable = "unerfüllbar"
     renderMessage _ _        (Step n)      = pack ("Step " ++ show n ++ ":")
     renderMessage _ _        Output        = "Output:"
     renderMessage _ _        Model         = "Model:"
-    renderMessage _ _        Satisfiable   = "satisfiable"
-    renderMessage _ _        Unsatisfiable = "unsatisfiable"
 
 getTask :: MonadRandom m => m (TaskData, String, Rendered Widget)
 getTask = fromGen $ do
@@ -133,14 +146,12 @@ getTask = fromGen $ do
             }
     pure (TaskData {formula, solution}, checkers, formify Nothing form)
 
-form :: CompleteForm ([Maybe Text], SingleChoiceSelection, Maybe Text)
+form :: CompleteForm ([Maybe Text], AlgorithmOutput, Maybe Text)
 form =
   list Vertical basicField (map (fieldSettingsLabel . Step) [1..stepFields])
   >-
-    singleChoice Dropdown (fieldSettingsLabel Output)
-      [ SomeMessage Satisfiable
-      , SomeMessage Unsatisfiable
-      ]
+    singleChoiceEnum Dropdown (fieldSettingsLabel Output)
+      SomeMessage
     >| basic (fieldSettingsLabel Model)
 
 checkers :: String
@@ -150,6 +161,7 @@ checkers = [i|
 {-\# LANGUAGE ApplicativeDo \#-}
 {-\# LANGUAGE RecordWildCards \#-}
 {-\# LANGUAGE LambdaCase \#-}
+{-\# LANGUAGE OverloadedStrings \#-}
 
 module Check (checkSyntax, checkSemantics) where
 
@@ -162,13 +174,13 @@ import Data.Tuple.Extra (second)
 import Control.Monad (unless, when)
 import Control.Monad.State (State)
 import Control.OutputCapable.Blocks
-import FlexTask.Form (getAnswer)
 import Horn
 import LogicTasks.Formula (TruthValue(..))
 import Trees.Types (BinOp(..), SynTree(..))
 import Trees.Print (simplestDisplay)
+import Yesod (RenderMessage (renderMessage))
 
-import qualified Data.List.Extra as List (replace)
+import qualified Data.List.Extra as List (replace, dropEnd)
 
 import Global
 
@@ -199,7 +211,7 @@ checkSyntax TaskData{..} Submission{..} = do
     checking (any isJust (dropWhile isJust steps)) $ do
         german "Es dürfen keine Schritte übersprungen werden."
         english "Steps cannot be skipped."
-    checking (getAnswer output == 2 && isJust model) $ do
+    checking (output == Unsatisfiable && isJust model) $ do
         german $ "Widerspruch gefunden: " ++
             "Die Formel sei unerfüllbar, dennoch wurde eine erfüllende Belegung (Modell) angegeben."
         english $ "Contradiction found: " ++
@@ -221,10 +233,8 @@ checkSyntax TaskData{..} Submission{..} = do
     pure ()
   where
     stepsSubmitted = zip [1..] (map unCharAnswer (catMaybes steps))
-    (germanOutput, englishOutput) = case getAnswer output of
-      2 -> ("\\"unerfüllbar\\"","\\"unsatisfiable\\"")
-      1 -> ("\\"erfüllbar\\"","\\"satisfiable\\"")
-      _ -> ("","")
+    germanOutput = show (renderMessage undefined ["de"] output)
+    englishOutput = show (renderMessage undefined ["en"] output)
     (germanWith, englishWith, modelDisplay) = case model of
       Nothing -> ("","",pure ())
       Just m  -> ( ", mit"
@@ -241,14 +251,15 @@ checkSemantics _ TaskData{solution = Solution{..},..} Submission{..} = do
     yesNo stepsCorrect $ translate $ do
         german "Schritte richtig?"
         english "Steps correct?"
-    let outputCorrect = (if correctOutput then 1 else 2) == getAnswer output
+    let outputCorrect = (if correctOutput then Satisfiable else Unsatisfiable) == output
     yesNo outputCorrect $ translate $ do
         german "Ausgabe richtig?"
         english "Output correct?"
     let modelCorrect = altModel == sort (maybe [] (map (second truth)) model)
-    yesNo modelCorrect $ translate $ do
-        german "Modell richtig?"
-        english "Model correct?"
+    unless (null altModel)
+        $ yesNo modelCorrect $ translate $ do
+            german "Modell richtig?"
+            english "Model correct?"
     let points = (if stepsCorrect then 0.4 else 0.0) +
                  (if outputCorrect then 0.2 else 0.0) +
                  (if modelCorrect then 0.4 else 0.0)
@@ -281,6 +292,11 @@ checkSemantics _ TaskData{solution = Solution{..},..} Submission{..} = do
     checking (isJust model && sort (map fst $ fromJust model) /= allAtomics) $ do
         german "Hinweis: Im Modell muss jede atomare Teilformel genau einmal vorkommen."
         english "Hint: The model must contain each atomic subformula exactly once."
+    let contradictionAtoms = [getAllAtomics [a] | Binary Impl a (Leaf '0') <- clauses]
+        previousAtoms = concat (List.dropEnd 1 marked)
+    checking (output == Unsatisfiable && any (all (`elem` previousAtoms)) contradictionAtoms) $ do
+        german "Wenn die bisherigen Markierungen korrekt sind, hätte der Algorithmus bereits früher abgebrochen werden müssen."
+        english "If the preceding markings are correct, the algorithm should have terminated earlier."
     |]
 
     solutionCode :: String
@@ -529,9 +545,13 @@ addStep marked protocol = protocol ++ [(step,[marked])]
     step = (\(prevStep,_) -> prevStep + 1) $ last protocol
 
 nextToMark :: [SynTree BinOp Char] -> Maybe Char
-nextToMark clauses = case getFacts clauses of
-    []    -> Nothing
-    (c:_) -> Just c
+nextToMark clauses
+    | '0' `elem` facts = Just '0'
+    | otherwise = case facts of
+        []    -> Nothing
+        (c:_) -> Just c
+  where
+    facts = getFacts clauses
 
 doStep :: [SynTree BinOp Char] -> Char -> [SynTree BinOp Char]
 doStep clauses fact = simplify $ map (replace fact '1') clauses
@@ -570,7 +590,9 @@ newSolution formula protocol =
     allClauses = getClauses formula
     steps = concatMap snd protocol
     tryStep :: Maybe [SynTree BinOp Char] -> Char -> Maybe [SynTree BinOp Char]
-    tryStep (Just clauses) c = if Binary Impl (Leaf '1') (Leaf c) `elem` clauses
-        then Just (doStep clauses c)
-        else Nothing
+    tryStep (Just clauses) c
+        | '0' `elem` getFacts clauses = Nothing
+        | Binary Impl (Leaf '1') (Leaf c) `elem` clauses =
+            Just (doStep clauses c)
+        | otherwise          = Nothing
     tryStep Nothing        _ = Nothing
