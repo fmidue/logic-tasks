@@ -282,8 +282,8 @@ checkSemantics _ TaskData{solution = Solution{..},..} Submission{..} = do
             "welche in der Formel vorkommen und nicht bereits markiert worden sind."
         english "Hint: Only those atomic formulas that occur in the formula and are not yet marked can be marked."
     checking (any ((> 1) . length) (drop 1 marked)) $ do
-        german "Hinweis: Mit Ausnahme von Schritt 1, darf immer nur eine atomare Formel pro Schritt markiert werden."
-        english "Hint: Apart from step 1, exactly one atomic formula may be marked in each step."
+        german "Hinweis: Mit Ausnahme von Schritt 1 darf immer nur eine atomare Formel pro Schritt markiert werden."
+        english "Hint: Apart from step 1, only one atomic formula can be marked in each step."
     checking ((\\case
         (Just step : _) -> sort (getFacts clauses) /= sort (unCharAnswer step)
         _               -> False) steps) $ do
