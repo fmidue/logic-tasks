@@ -1,4 +1,3 @@
-
 taskName: Markierungsalgorithmus
 validation: Validate
 =============================================
@@ -214,9 +213,9 @@ checkSyntax TaskData{..} Submission{..} = do
         english "Steps cannot be skipped."
     checking (output == Unsatisfiable && isJust model) $ do
         german $ "Widerspruch gefunden: " ++
-            "Die Formel sei unerfüllbar, dennoch wurde eine erfüllende Belegung (Modell) angegeben."
+            "Die Formel sei unerfüllbar, dennoch wurde eine angeblich erfüllende Belegung (Modell) angegeben."
         english $ "Contradiction found: " ++
-            "The formula is said to be unsatisfiable, yet a satisfying assignment (model) was provided."
+            "The formula is said to be unsatisfiable, yet an ostensibly satisfying assignment (model) was provided."
 
     paragraph $ translate $ do
         german "Die Einsendung wird interpretiert als:"
