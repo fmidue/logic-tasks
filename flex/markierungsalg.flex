@@ -278,20 +278,20 @@ checkSemantics _ TaskData{solution = Solution{..},..} Submission{..} = do
         clauses = getClauses formula
         allAtomics = sort $ getAllAtomics clauses
     checking ((sort (concat marked) \\\\ allAtomics) /= []) $ do
-        german $ "Hinweis: Markiert werden können nur jene atomare Formeln, " ++
+        german $ "Markiert werden können nur jene atomare Formeln, " ++
             "welche in der Formel vorkommen und nicht bereits markiert worden sind."
-        english "Hint: Only those atomic formulas that occur in the formula and are not yet marked can be marked."
+        english "Only those atomic formulas that occur in the formula and are not yet marked can be marked."
     checking (any ((> 1) . length) (drop 1 marked)) $ do
-        german "Hinweis: Mit Ausnahme von Schritt 1 darf immer nur eine atomare Formel pro Schritt markiert werden."
-        english "Hint: Apart from step 1, only one atomic formula can be marked in each step."
+        german "Mit Ausnahme von Schritt 1 darf immer nur eine atomare Formel pro Schritt markiert werden."
+        english "Apart from step 1, only one atomic formula can be marked in each step."
     checking ((\\case
         (Just step : _) -> sort (getFacts clauses) /= sort (unCharAnswer step)
         _               -> False) steps) $ do
-            german "Hinweis: Im ersten Schritt müssen alle Fakten markiert werden."
-            english "Hint: In the first step, all facts must be marked."
+            german "Im ersten Schritt müssen alle Fakten markiert werden."
+            english "In the first step, all facts must be marked."
     checking (isJust model && sort (map fst $ fromJust model) /= allAtomics) $ do
-        german "Hinweis: Im Modell muss jede atomare Teilformel genau einmal vorkommen."
-        english "Hint: The model must contain each atomic subformula exactly once."
+        german "Wenn es ein Modell gibt, muss jede atomare Teilformel genau einmal darin erwähnt werden."
+        english "If there is a model, each atomic subformula must be mentioned exactly once in it."
     let contradictionAtoms = [getAllAtomics [a] | Binary Impl a (Leaf '0') <- clauses]
         previousAtoms = concat (List.dropEnd 1 marked)
     checking (output == Unsatisfiable && any (all (`elem` previousAtoms)) contradictionAtoms) $ do
