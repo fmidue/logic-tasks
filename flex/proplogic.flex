@@ -21,6 +21,9 @@ data Namen = A | B | C | D deriving (Data,Eq,Enum,Bounded,Show)
 
 type FormType = (Text,MultipleChoice Namen)
 
+allNamen :: [Namen]
+allNamen = [minBound .. maxBound]
+
 type TaskData = (String,[String],[Namen])
 type Submission = (Table,SynTree BinOp Char,[Namen])
 
@@ -49,9 +52,10 @@ staticColumns = length [minBound .. maxBound :: Namen]
 totalColumns  = staticColumns + emptyColumns
 rows          = 2^staticColumns
 
-tableRequired, showSolution :: Bool
-tableRequired = False
-showSolution  = True
+showSolution, printFeedbackImmediately, tableRequired :: Bool
+showSolution             = True
+printFeedbackImmediately = False
+tableRequired            = True
 
 
 validateSettings :: OutputCapable m => LangM m
@@ -111,11 +115,11 @@ getTask :: MonadRandom m => m (TaskData, String, Rendered Widget)
 getTask = fromGen $ do
     [a,b,c,d] <- getParticipants
     names <- getNames
-    (formula, legend, hints) <- formulaAndHints a b c d names
+    (formula, legend, hints, parts) <- formulaAndHints a b c d names
     let
       zipped = [(a, A), (b, B), (c, C), (d, D)]
       coming = [ n | (True,n) <- zipped ]
-    pure ((legend, hints, coming), checkers formula, form names)
+    pure ((legend, hints, coming), checkers formula parts, form names)
   where
     form :: (String,String,String,String) -> Rendered Widget
     form n = addCss formulaCss $
@@ -151,12 +155,12 @@ formulaAndHints
   -> Bool
   -> Bool
   -> (String,String,String,String)
-  -> Gen (SynTree BinOp Char, String, [String])
+  -> Gen (SynTree BinOp Char, String, [String], [SynTree BinOp Char])
 formulaAndHints a b c d (aN,bN,cN,dN) = do
     shuffled <- shuffle (zip [part1,part2,part3,part4,part5] [hint1,hint2,hint3,hint4,hint5])
     let (parts,hints) = unzip shuffled
     let formula = foldr1 (Binary And) parts
-    pure (formula, namesLegend, hints)
+    pure (formula, namesLegend, hints, parts)
   where
     namesLegend = [i|Sie fragt ihre Bekannten #{aN} (A), #{bN} (B), #{cN} (C) und #{dN} (D), |]
     hint1 = (if b == d
@@ -216,8 +220,8 @@ startingTable = map (Just . TruthValue . toEnum . digitToInt) <$>
 
 
 
-checkers :: SynTree BinOp Char -> String
-checkers fSol = [i|
+checkers :: SynTree BinOp Char -> [SynTree BinOp Char] -> String
+checkers fSol formulaParts = [i|
 
 {-\# language ApplicativeDo \#-}
 {-\# language TupleSections \#-}
@@ -225,7 +229,7 @@ checkers fSol = [i|
 module Check (checkSemantics, checkSyntax) where
 
 
-import Control.Monad                    (when)
+import Control.Monad                    (when, unless)
 import Control.OutputCapable.Blocks
 import Data.Containers.ListUtils        (nubOrd)
 import Data.Foldable                    (toList)
@@ -233,25 +237,69 @@ import Data.List (
   delete,
   isInfixOf,
   transpose,
+  intercalate,
   )
-import Data.Maybe                       (catMaybes)
+import Data.Maybe                       (catMaybes, fromJust)
 import Data.Map                         (fromList)
 import Data.Ratio                       ((%))
+import Data.Text (Text, unpack, pack)
 
 import LogicTasks.Formula (
   TruthValue(..),
   isSemanticEqual,
   convert,
+  evaluate,
   )
 import Trees.Types (
   SynTree(..),
   BinOp(..),
   )
+import Trees.Print (simplestDisplay)
+import Trees.Formula ()
 
 import qualified SAT.MiniSat            as Sat
 
 import Global
+import TaskSettings (tableRequired)
 
+toAllocation :: [Namen] -> [(Char,Bool)]
+toAllocation companion =
+  map (\\x -> (nameMatch x,  x `elem` companion)) allNamen
+  where
+    nameMatch A = 'A'
+    nameMatch B = 'B'
+    nameMatch C = 'C'
+    nameMatch D = 'D'
+
+printAllocation :: [(Char,Bool)] -> String
+printAllocation =
+  intercalate ", " . map (\\(a,b) ->
+    [a] ++ "=" ++ show (if b then (1 :: Int) else (0 :: Int)))
+
+feedbackCompareHints :: OutputCapable m => Text -> [Namen] -> LangM m
+feedbackCompareHints unmatchedHint identifiedCompanions = do
+  indent $ text $
+    "Widerspruch gefunden. " ++
+    selectionDisplay ++
+    " Das passt jedoch nicht zu dem folgenden Hinweis: " ++
+    unpack unmatchedHint
+  where
+    selectionDisplay = if null identifiedCompanions
+      then
+        "Laut Auswahl kommt niemand mit."
+      else
+        "Die ausgewählten Begleiter sind: " ++
+        show identifiedCompanions ++ "."
+
+
+feedbackCompareChosenCompanions :: OutputCapable m => [(Char, Bool)] -> SynTree BinOp Char -> LangM m
+feedbackCompareChosenCompanions allocationFromCompanions wrongCompanions = do
+  indent $ text $
+    "Widerspruch gefunden: Die zu der getroffenen Begleiter-Auswahl gehörende Belegung ist " ++
+    printAllocation allocationFromCompanions ++ "." ++
+    " Jedoch wertet die angegebene Formel " ++
+    simplestDisplay wrongCompanions ++
+    " unter dieser Belegung zu 0 (falsch) aus."
 
 
 correctColumn :: (SynTree BinOp Char,[Maybe TruthValue]) -> Bool
@@ -281,13 +329,13 @@ startingTable :: [[Maybe TruthValue]]
 startingTable = #{startingTable} --ignore-length
 
 
-checkSyntax :: OutputCapable m => a -> Submission -> LangM m
-checkSyntax _ (Table xs,f,n) = do
-    when (atomicColumns == map reverse startingTable) $ refuse $ indent $ text $
-      "Die Spalten der atomaren Formeln sind invertiert. " ++
-      "Bitte legen Sie die Tafel so an wie in der Vorlesung vorgegeben."
-    assertion (nubOrd atomicRows == atomicRows) $ text
-      "Alle vollständig eingetragenen Belegungen kommen nur einmal in Tafel vor?"
+splitConjunctions :: SynTree BinOp Char -> [SynTree BinOp Char]
+splitConjunctions (Binary And l r) = splitConjunctions l ++ splitConjunctions r
+splitConjunctions f = [f]
+
+checkSyntax :: OutputCapable m => TaskData -> Submission -> LangM m
+checkSyntax (_, hints, _) (Table xs,f,n) = do
+    #{if tableRequired then checkTruthTable else ""}
     assertion (notElem 'E' $ concatMap toList $ f : entered) $ text
       "Eva (E) kommt nicht in Formeln vor?"
     assertion (
@@ -295,10 +343,13 @@ checkSyntax _ (Table xs,f,n) = do
       all (`elem` solutionAtoms) (toList f)
       )
       $ text "Es wurden nur bekannte atomare Formeln genutzt?"
-    assertion (all noDuplicate entered) $ text
+    unless (not tableRequired && all (all (==Nothing)) atomicRows) $ assertion (nubOrd atomicRows == atomicRows) $ text
+      "Alle vollständig eingetragenen Belegungen kommen nur einmal in Tafel vor?"
+    unless (not tableRequired && all (== Nothing) mColumns) $ assertion (all noDuplicate entered) $ text
       "Tabellenspalten existieren nur einmal?"
     assertion (not (null n)) $ text
       "Es wurde mindestens ein Name angekreuzt? (Alleine gehen ist ausgeschlossen.)"
+    #{if printFeedbackImmediately then findContradictions True else ""}
     pure ()
   where
     fs = map fst xs
@@ -310,16 +361,14 @@ checkSyntax _ (Table xs,f,n) = do
     solutionAtoms = #{show $ toList fSol} --ignore-length
 
 
-checkSemantics :: OutputCapable m => a -> (b,c,[Namen]) -> Submission -> Rated m
-checkSemantics _ (_,_,nSol) (Table xs,f,n) = do
-    let correctStart = take #{staticColumns} columns == startingTable
-    #{checkType} correctStart $ text
-      "Spalten der atomaren Formeln ergeben sinnvolle Wahrheitstafel?"
+checkSemantics :: OutputCapable m => a -> (b,[String],[Namen]) -> Submission -> Rated m
+checkSemantics _ (_,hints,nSol) (Table xs,f,n) = do
+    #{if tableRequired then checkTruthTableSemantic else ""}
     let subFormulas = all (\\e -> e `isSubFormula` f || e `elem` negations) $ catMaybes $ dropStatic replaceFAll
-    #{checkType} subFormulas $ text
+    unless (not tableRequired && all (== Nothing) (dropStatic headers)) $ #{checkType} subFormulas $ text
       "Als weitere Tabellenspalten kommen (neben negierten atomaren Formeln) nur Teilformeln der Gesamtformel vor?"
     let correctValues = all correctColumn zippedEntries && not (all (null . catMaybes . snd) zippedEntries)
-    #{checkType} correctValues $ text
+    unless (not tableRequired && all (all (== Nothing)) (dropStatic columns)) $ #{checkType} correctValues $ text
       "Tafel ist gefüllt und Tabellenspalten enthalten nur korrekt ermittelte Wahrheitswerte?"
     yesNo (all (`elem` f) "ABCD") $ text
        "Gesamtformel enthält alle vorkommenden atomaren Formeln?"
@@ -327,8 +376,8 @@ checkSemantics _ (_,_,nSol) (Table xs,f,n) = do
     yesNo correctFormula $ text "Gesamtformel ist korrekt?"
     let correctNames = n == nSol
     yesNo correctNames $ text "Die Auflistung der Begleitenden ist korrekt?"
-    let correct = filter id [correctStart, correctFormula, correctNames, correctValues]
-    let points = fromIntegral (length correct) % 4
+    #{if not printFeedbackImmediately then findContradictions False else ""}
+    #{correctTask}
     res <- printSolutionAndAssertWithMinimum (MinimumThreshold (1 % 4)) maybeAnswer points
     pure res
   where
@@ -336,7 +385,9 @@ checkSemantics _ (_,_,nSol) (Table xs,f,n) = do
     maybeAnswer =
       (False,IndefiniteArticle,) . flip (++) (show nSol) <$>
         #{if showSolution
-            then Just ("Formel: " ++ simplestDisplay fSol ++ "\nKorrekte Einträge in Wahrheitstafel.\nBegleitende: ")
+            then Just ("Formel: " ++ simplestDisplay fSol ++ "\n"
+                  ++ (if tableRequired then "Korrekte" else "Optional korrekte")
+                  ++ " Einträge in Wahrheitstafel.\nBegleitende: ")
             else Nothing
          } --ignore-length
     replaceF (Just (Leaf 'F')) = Just f
@@ -352,6 +403,52 @@ checkSemantics _ (_,_,nSol) (Table xs,f,n) = do
     checkType :: String
     checkType = if tableRequired then "assertion" else "yesNo"
 
+    findContradictions :: Bool -> String
+    findContradictions refusal =
+      let mode = if refusal then "refuse $" else "" :: String
+      in [i|
+    let submittedParts = splitConjunctions f
+    let allocationFromCompanions = toAllocation n
+        evaluated           = not . fromJust . evaluate allocationFromCompanions
+        wrongParts          = [formula | formula <- submittedParts, evaluated formula]
+    case wrongParts of
+      companion:_ -> #{mode} feedbackCompareChosenCompanions allocationFromCompanions companion
+      [] -> pure ()
+    let unmatchedHints = [hint | (formula, hint) <- zip #{formulaParts} (map pack hints), evaluated formula]
+    case unmatchedHints of
+      hint:_ -> #{mode} feedbackCompareHints hint n
+      [] -> pure ()
+    |]
+
+    checkTruthTable :: String
+    checkTruthTable =
+      [i|
+    when (atomicColumns == map reverse startingTable) $ refuse $ indent $ text $
+      "Die Spalten der atomaren Formeln sind invertiert. " ++
+      "Bitte legen Sie die Tafel so an wie in der Vorlesung vorgegeben."
+    assertion (nubOrd atomicRows == atomicRows) $ text
+      "Alle vollständig eingetragenen Belegungen kommen nur einmal in Tafel vor?"
+    |]
+
+    correctTask :: String
+    correctTask = if tableRequired then
+      [i|
+    let correct = filter id [correctStart, correctFormula, correctNames, correctValues]
+    let points = fromIntegral (length correct) % 4
+    |]
+    else
+      [i|
+    let correct = filter id [correctFormula, correctNames]
+    let points = fromIntegral (length correct) % 2
+    |]
+
+    checkTruthTableSemantic :: String
+    checkTruthTableSemantic =
+      [i|
+    let correctStart = take #{staticColumns} columns == startingTable
+    assertion correctStart $ text
+      "Spalten der atomaren Formeln ergeben sinnvolle Wahrheitstafel?"
+    |]
 =============================================
 
 {-# Language ApplicativeDo #-}
@@ -361,6 +458,7 @@ module Description (description) where
 
 import Control.OutputCapable.Blocks
 import LogicTasks.Keys                  (basicOpKey, arrowsKey)
+import TaskSettings (tableRequired)
 
 
 
@@ -385,11 +483,20 @@ description _ (legend,hints,_) = do
         arrowsKey
         pure()
       )
+    case tableRequired of
+      True ->
+        paragraph $ text
+          ("Wer geht mit Eva zum Konzert? Leiten Sie Ihr Ergebnis mittels der Wahrheitstafel her. " ++
+            "Kreuzen Sie dann alle Begleitenden in der Namensliste an.")
+      False ->
+        paragraph $ text
+          ( "Wer geht mit Eva zum Konzert? Kreuzen Sie alle Begleitenden in der Namensliste an. " ++
+            "Sie dürfen die bereitgestellte Wahrheitstafel nutzen, um das Ergebnis herzuleiten. " ++
+            "Das Ausfüllen der Tafel ist allerdings nicht verpflichtend und hat keinen Einfluss auf die Punktzahl. " ++
+            "Sie dürfen diese auch leer lassen, wenn Sie die Aufgabe anderweitig lösen können."
+          )
     paragraph $ text $
-      "Wer geht mit Eva zum Konzert? Leiten Sie Ihr Ergebnis mittels Wahrheitstafel her. " ++
-      "Kreuzen Sie dann alle Begleitenden in der Namensliste an."
-    paragraph $ text $
-      "Beim Ausfüllen der Wahrheitstafel können Spalten leer gelassen werden. " ++
+      "Beim " ++ (if tableRequired then "" else "eventuellen ") ++ "Ausfüllen der Wahrheitstafel können Spalten leer gelassen werden. " ++
       "Sollten Sie für die Eingabe einer Formelüberschrift mehr Platz benötigen, " ++
       "können Sie die kleineren Eingabefelder überspringen und eines der größeren nutzen."
     pure ()
